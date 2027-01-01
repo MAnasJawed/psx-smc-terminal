@@ -590,6 +590,28 @@ def analyze_timeframe(candles: list[Candle], timeframe: str) -> dict[str, Any]:
                 else f"Bearish {latest_ev['type']} below {latest_ev['price']} has weak volume (RVOL {latest_ev['rvol']}x); watch for liquidity sweep trap."
             )
 
+    early_signal = _detect_early_signals(
+        candles=candles,
+        pivot_highs=pivot_highs,
+        pivot_lows=pivot_lows,
+        active_bull_obs=active_bull_obs,
+        active_bear_obs=active_bear_obs,
+        liquidity=liquidity,
+        edge_cases=edge_cases,
+        ema20=last_ema20,
+        rsi=last_rsi,
+        rvol=last_rvol,
+        macd_hist=last_macd_hist,
+    )
+
+    if not breakout_confirmed and early_signal["active"]:
+        if early_signal["side"] == "BUY" and breakout_status in ("CONSOLIDATION", "UNCONFIRMED_BREAKOUT"):
+            breakout_status = "SOLID_EARLY_BREAKOUT"
+            breakout_note = early_signal["note"]
+        elif early_signal["side"] == "SELL" and breakout_status in ("CONSOLIDATION", "UNCONFIRMED_BREAKDOWN"):
+            breakout_status = "SOLID_EARLY_BREAKDOWN"
+            breakout_note = early_signal["note"]
+
     # Generate actionable Entry / Stop-Loss / Target trade plan
     trade_plan = _build_trade_plan(
         last_close=last_c.close,
@@ -601,6 +623,7 @@ def analyze_timeframe(candles: list[Candle], timeframe: str) -> dict[str, Any]:
         liquidity=liquidity,
         edge_cases=edge_cases,
         tech_score=tech_score,
+        early_signal=early_signal,
     )
 
     trend_label = "BULLISH" if trend == 1 else ("BEARISH" if trend == -1 else "NEUTRAL")
@@ -615,6 +638,7 @@ def analyze_timeframe(candles: list[Candle], timeframe: str) -> dict[str, Any]:
         "breakout_status": breakout_status,
         "breakout_confirmed": breakout_confirmed,
         "breakout_note": breakout_note,
+        "early_signal": early_signal,
         "indicators": {
             "rsi14": round(last_rsi, 2) if last_rsi is not None else None,
             "atr14": round(last_atr, 2),
@@ -644,6 +668,163 @@ def analyze_timeframe(candles: list[Candle], timeframe: str) -> dict[str, Any]:
     }
 
 
+def _detect_early_signals(
+    candles: list[Candle],
+    pivot_highs: list[dict],
+    pivot_lows: list[dict],
+    active_bull_obs: list[dict],
+    active_bear_obs: list[dict],
+    liquidity: dict[str, Any],
+    edge_cases: dict[str, Any],
+    ema20: float | None,
+    rsi: float | None,
+    rvol: float,
+    macd_hist: float | None,
+) -> dict[str, Any]:
+    """
+    Detect SOLID EARLY (anti-fake) Breakout and Breakdown setups before full BOS/CHoCH closes:
+    1. Pre-Breakout Coil (price coiling <= 2.6% below resistance/BSL with Higher Lows + RVOL + strong close)
+    2. SSL Liquidity Sweep / Bullish OB Reclaim (bottom reversal with strong body & volume)
+    3. Pre-Breakdown Squeeze (price <= 2.6% above support/SSL with Lower Highs + heavy sell close)
+    4. BSL Trap / Bearish OB Rejection (top trap reversal with bearish close & volume)
+    """
+    n = len(candles)
+    c = candles[-1]
+    if edge_cases["is_locked_now"] or (n - 1) in edge_cases["gap_indices"] or (n - 1) in edge_cases["wick_trap_indices"]:
+        return {"active": False, "side": "NONE", "kind": "NONE", "quality": 0, "trigger_price": None, "checks": [], "note": ""}
+
+    rng = c.high - c.low
+    if rng <= 0:
+        return {"active": False, "side": "NONE", "kind": "NONE", "quality": 0, "trigger_price": None, "checks": [], "note": ""}
+
+    body_ratio = abs(c.close - c.open) / rng
+    close_pos = (c.close - c.low) / rng  # 1.0 = closed at top, 0.0 = closed at bottom
+    sweeps = liquidity.get("recent_sweeps") or []
+    has_bull_sweep = any(s["kind"] == "BULLISH_SSL_SWEEP" for s in sweeps)
+    has_bear_sweep = any(s["kind"] == "BEARISH_BSL_SWEEP" for s in sweeps)
+
+    higher_lows = len(pivot_lows) >= 2 and pivot_lows[-1]["price"] > pivot_lows[-2]["price"]
+    lower_highs = len(pivot_highs) >= 2 and pivot_highs[-1]["price"] < pivot_highs[-2]["price"]
+
+    # Nearest BSL / Swing High above current close
+    res_candidates = [l["price"] for l in (liquidity.get("bsl") or []) if l["price"] > c.close]
+    if pivot_highs:
+        res_candidates.extend([p["price"] for p in pivot_highs[-3:] if p["price"] > c.close])
+    nearest_res = min(res_candidates) if res_candidates else None
+
+    # Nearest SSL / Swing Low below current close
+    sup_candidates = [l["price"] for l in (liquidity.get("ssl") or []) if l["price"] < c.close]
+    if pivot_lows:
+        sup_candidates.extend([p["price"] for p in pivot_lows[-3:] if p["price"] < c.close])
+    nearest_sup = max(sup_candidates) if sup_candidates else None
+
+    # --- CHECK 1: SOLID EARLY BULLISH ---
+    is_strong_bull_candle = c.close > c.open and body_ratio >= 0.42 and close_pos >= 0.62
+    in_bull_ob = any(ob["bottom"] * 0.995 <= c.low <= ob["top"] * 1.01 for ob in active_bull_obs)
+    dist_to_res = ((nearest_res - c.close) / c.close) if nearest_res else 999.0
+
+    # A) Pre-breakout coil right under resistance
+    is_bull_coil = (
+        is_strong_bull_candle
+        and 0.001 <= dist_to_res <= 0.028
+        and rvol >= 1.15
+        and (higher_lows or (ema20 is not None and c.close > ema20))
+        and (rsi is None or rsi < 74)
+    )
+    # B) SSL sweep or Bullish OB reclaim
+    is_bull_reclaim = (
+        is_strong_bull_candle
+        and (has_bull_sweep or (in_bull_ob and higher_lows))
+        and rvol >= 1.05
+    )
+
+    if is_bull_coil or is_bull_reclaim:
+        checks = [
+            f"Strong Bull Close ({int(close_pos * 100)}% of range)",
+            f"Body {int(body_ratio * 100)}% (No Wick Fake)",
+            f"Volume {rvol}x SMA",
+        ]
+        if higher_lows:
+            checks.append("Higher Lows Structure")
+        if has_bull_sweep:
+            checks.append("SSL Liquidity Swept")
+        if in_bull_ob:
+            checks.append("Bullish OB Support")
+        if macd_hist is not None and macd_hist > 0:
+            checks.append("MACD Bullish")
+
+        kind = "EARLY_PRE_BREAKOUT_COIL" if is_bull_coil else "EARLY_SSL_OB_RECLAIM"
+        trig = round(nearest_res, 2) if nearest_res else round(c.high, 2)
+        quality = min(96, 66 + len(checks) * 5 + (6 if rvol >= 1.4 else 0))
+        note = (
+            f"SOLID EARLY BUY: Coiling {round(dist_to_res * 100, 1)}% below breakout trigger {trig} (RVOL {rvol}x, Strong Close)."
+            if is_bull_coil
+            else f"SOLID EARLY BUY: {'SSL Sweep + ' if has_bull_sweep else ''}Bullish OB Reclaim before BOS at {trig} (RVOL {rvol}x)."
+        )
+        return {
+            "active": True,
+            "side": "BUY",
+            "kind": kind,
+            "quality": quality,
+            "trigger_price": trig,
+            "checks": checks,
+            "note": note,
+        }
+
+    # --- CHECK 2: SOLID EARLY BEARISH ---
+    is_strong_bear_candle = c.close < c.open and body_ratio >= 0.42 and close_pos <= 0.38
+    in_bear_ob = any(ob["bottom"] * 0.99 <= c.high <= ob["top"] * 1.005 for ob in active_bear_obs)
+    dist_to_sup = ((c.close - nearest_sup) / c.close) if nearest_sup else 999.0
+
+    is_bear_squeeze = (
+        is_strong_bear_candle
+        and 0.001 <= dist_to_sup <= 0.028
+        and rvol >= 1.15
+        and (lower_highs or (ema20 is not None and c.close < ema20))
+        and (rsi is None or rsi > 26)
+    )
+    is_bear_reject = (
+        is_strong_bear_candle
+        and (has_bear_sweep or (in_bear_ob and lower_highs))
+        and rvol >= 1.05
+    )
+
+    if is_bear_squeeze or is_bear_reject:
+        checks = [
+            f"Heavy Bear Close ({int((1 - close_pos) * 100)}% bottom)",
+            f"Body {int(body_ratio * 100)}% (Real Supply)",
+            f"Volume {rvol}x SMA",
+        ]
+        if lower_highs:
+            checks.append("Lower Highs Structure")
+        if has_bear_sweep:
+            checks.append("BSL Trap Swept")
+        if in_bear_ob:
+            checks.append("Bearish OB Rejection")
+        if macd_hist is not None and macd_hist < 0:
+            checks.append("MACD Bearish")
+
+        kind = "EARLY_PRE_BREAKDOWN_SQUEEZE" if is_bear_squeeze else "EARLY_BSL_OB_REJECT"
+        trig = round(nearest_sup, 2) if nearest_sup else round(c.low, 2)
+        quality = min(96, 66 + len(checks) * 5 + (6 if rvol >= 1.4 else 0))
+        note = (
+            f"SOLID EARLY SELL: Pressing {round(dist_to_sup * 100, 1)}% above breakdown trigger {trig} (RVOL {rvol}x, Heavy Close)."
+            if is_bear_squeeze
+            else f"SOLID EARLY SELL: {'BSL Trap + ' if has_bear_sweep else ''}Supply OB Rejection before breakdown at {trig} (RVOL {rvol}x)."
+        )
+        return {
+            "active": True,
+            "side": "SELL",
+            "kind": kind,
+            "quality": quality,
+            "trigger_price": trig,
+            "checks": checks,
+            "note": note,
+        }
+
+    return {"active": False, "side": "NONE", "kind": "NONE", "quality": 0, "trigger_price": None, "checks": [], "note": ""}
+
+
 def _build_trade_plan(
     last_close: float,
     atr: float,
@@ -654,13 +835,16 @@ def _build_trade_plan(
     liquidity: dict[str, Any],
     edge_cases: dict[str, Any],
     tech_score: int = 50,
+    early_signal: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build concrete BUY/SELL signal, Entry, Stop-Loss, TP1 (1:2), and TP2 (1:3) from Breakouts, OBs & Liquidity."""
+    """Build concrete BUY/SELL signal, Tier (CONFIRMED vs SOLID_EARLY), Entry, Stop-Loss, TP1, TP2."""
     if edge_cases["is_locked_now"]:
         return {
             "signal_side": "WAIT",
+            "signal_tier": "WAIT",
             "signal_tag": "LOCKED — DO NOT TRADE",
             "signal_strength": 0,
+            "trigger_price": None,
             "action": "HOLD / NO ENTRY (CIRCUIT LOCK)",
             "bias": "CAUTION",
             "entry_zone": "Locked",
@@ -671,19 +855,22 @@ def _build_trade_plan(
             "reason": "Stock is at PSX upper/lower lock. Wait for normal liquidity & spread to resume.",
         }
 
+    early = early_signal or {"active": False, "side": "NONE"}
     sweeps = liquidity.get("recent_sweeps") or []
     has_bull_sweep = any(s["kind"] == "BULLISH_SSL_SWEEP" for s in sweeps)
     has_bear_sweep = any(s["kind"] == "BEARISH_BSL_SWEEP" for s in sweeps)
 
-    # Check if price is actively inside/retesting an unmitigated OB (within 1.2 * ATR)
     near_bull_ob = next((ob for ob in reversed(active_bull_obs) if ob["bottom"] <= last_close <= ob["top"] + atr * 1.2), None)
     near_bear_ob = next((ob for ob in reversed(active_bear_obs) if ob["bottom"] - atr * 1.2 <= last_close <= ob["top"]), None)
 
-    # Bullish setup (Confirmed Breakout, SSL Sweep reversal, or Bullish Trend + Bullish OB)
-    if breakout_status == "CONFIRMED_BREAKOUT" or has_bull_sweep or (trend == 1 and (near_bull_ob or active_bull_obs or tech_score >= 60)):
+    is_early_buy = early.get("active") and early.get("side") == "BUY"
+    is_early_sell = early.get("active") and early.get("side") == "SELL"
+
+    # Bullish setup (Confirmed Breakout, Solid Early Buy, SSL Sweep reversal, or Bullish Trend + Bullish OB)
+    if breakout_status == "CONFIRMED_BREAKOUT" or is_early_buy or has_bull_sweep or (trend == 1 and (near_bull_ob or active_bull_obs or tech_score >= 60)):
         ob = near_bull_ob or (active_bull_obs[-1] if active_bull_obs else None)
         if ob:
-            entry = ob["top"] if last_close > ob["top"] else last_close
+            entry = last_close if is_early_buy else (ob["top"] if last_close > ob["top"] else last_close)
             stop_loss = round(ob["bottom"] - atr * 0.4, 2)
             risk = max(entry - stop_loss, atr * 0.8)
             entry = round(entry, 2)
@@ -692,65 +879,89 @@ def _build_trade_plan(
             tp2 = round(entry + risk * 3.0, 2)
             if liquidity["bsl"]:
                 nearest_bsl = max(liquidity["bsl"], key=lambda x: x["price"])["price"]
-                if nearest_bsl > entry * 1.015:
+                if nearest_bsl > entry * 1.03:
                     tp1 = round(nearest_bsl, 2)
 
             if breakout_status == "CONFIRMED_BREAKOUT":
+                tier = "CONFIRMED"
                 tag = "BUY • CONFIRMED BREAKOUT"
                 action = "STRONG BUY (CONFIRMED BREAKOUT)"
                 strength = min(100, tech_score + 20)
+            elif is_early_buy:
+                tier = "SOLID_EARLY"
+                tag = "EARLY BUY • PRE-BREAKOUT" if early["kind"] == "EARLY_PRE_BREAKOUT_COIL" else "EARLY BUY • OB/SWEEP RECLAIM"
+                action = f"SOLID EARLY BUY (Trigger: {early.get('trigger_price')})"
+                strength = max(tech_score, early.get("quality", 72))
             elif has_bull_sweep:
+                tier = "CONFIRMED"
                 tag = "BUY • SSL LIQUIDITY SWEEP"
                 action = "BUY (LIQUIDITY SWEEP + OB)"
                 strength = min(100, tech_score + 16)
             elif near_bull_ob:
+                tier = "CONFIRMED"
                 tag = "BUY • BULLISH OB RETEST"
                 action = "BUY ON OB SUPPORT"
                 strength = min(100, tech_score + 14)
             else:
+                tier = "CONFIRMED"
                 tag = "BUY • BULLISH TREND + OB"
                 action = "BUY ON OB PULLBACK"
                 strength = tech_score
 
             return {
                 "signal_side": "BUY",
+                "signal_tier": tier,
                 "signal_tag": tag,
                 "signal_strength": strength,
+                "trigger_price": early.get("trigger_price") if is_early_buy else None,
                 "action": action,
                 "bias": "BULLISH",
-                "entry_zone": f"{ob['bottom']} – {ob['top']} (Optimal: {entry})",
+                "entry_zone": f"{entry} (Early) | OB: {ob['bottom']}–{ob['top']}" if is_early_buy else f"{ob['bottom']} – {ob['top']} (Optimal: {entry})",
                 "entry": entry,
                 "stop_loss": stop_loss,
                 "tp1": tp1,
                 "tp2": tp2,
                 "rr": f"1:{round((tp1 - entry) / risk, 1)} / 1:3.0",
-                "reason": f"{tag}: Bullish OB ({ob['bottom']}-{ob['top']})" + (" + SSL Sweep" if has_bull_sweep else "") + ".",
+                "reason": early["note"] if is_early_buy else (f"{tag}: Bullish OB ({ob['bottom']}-{ob['top']})" + (" + SSL Sweep" if has_bull_sweep else "") + "."),
             }
 
         entry = round(last_close, 2)
-        stop_loss = round(entry - atr * 1.5, 2)
+        stop_loss = round(entry - atr * 1.4, 2)
         risk = max(entry - stop_loss, 0.01)
-        tag = "BUY • CONFIRMED BREAKOUT" if breakout_status == "CONFIRMED_BREAKOUT" else ("BUY • SSL SWEEP" if has_bull_sweep else "BUY • MOMENTUM")
+        if is_early_buy:
+            tier = "SOLID_EARLY"
+            tag = "EARLY BUY • PRE-BREAKOUT"
+            action = f"SOLID EARLY BUY (Trigger: {early.get('trigger_price')})"
+            strength = max(tech_score, early.get("quality", 72))
+            reason = early["note"]
+        else:
+            tier = "CONFIRMED"
+            tag = "BUY • CONFIRMED BREAKOUT" if breakout_status == "CONFIRMED_BREAKOUT" else ("BUY • SSL SWEEP" if has_bull_sweep else "BUY • MOMENTUM")
+            action = "CONFIRMED BREAKOUT BUY" if breakout_status == "CONFIRMED_BREAKOUT" else "BUY / WATCH PULLBACK"
+            strength = min(100, tech_score + (15 if breakout_status == "CONFIRMED_BREAKOUT" else 5))
+            reason = "Bullish momentum & structure aligned; use ATR-based stop below support."
         return {
             "signal_side": "BUY",
+            "signal_tier": tier,
             "signal_tag": tag,
-            "signal_strength": min(100, tech_score + (15 if breakout_status == "CONFIRMED_BREAKOUT" else 5)),
-            "action": "CONFIRMED BREAKOUT BUY" if breakout_status == "CONFIRMED_BREAKOUT" else "BUY / WATCH PULLBACK",
+            "signal_strength": strength,
+            "trigger_price": early.get("trigger_price") if is_early_buy else None,
+            "action": action,
             "bias": "BULLISH",
-            "entry_zone": f"{round(entry - atr * 0.5, 2)} – {entry}",
+            "entry_zone": f"{round(entry - atr * 0.4, 2)} – {entry}",
             "entry": entry,
             "stop_loss": stop_loss,
             "tp1": round(entry + risk * 2.0, 2),
             "tp2": round(entry + risk * 3.0, 2),
             "rr": "1:2.0 / 1:3.0",
-            "reason": "Bullish momentum & structure aligned; use ATR-based stop below support.",
+            "reason": reason,
         }
 
-    # Bearish setup (Confirmed Breakdown, BSL Trap Sweep, or Bearish Trend + Bearish OB)
-    if breakout_status == "CONFIRMED_BREAKDOWN" or has_bear_sweep or (trend == -1 and (near_bear_ob or active_bear_obs or tech_score <= 42)):
+    # Bearish setup (Confirmed Breakdown, Solid Early Sell, BSL Trap Sweep, or Bearish Trend + Bearish OB)
+    if breakout_status == "CONFIRMED_BREAKDOWN" or is_early_sell or has_bear_sweep or (trend == -1 and (near_bear_ob or active_bear_obs or tech_score <= 42)):
         ob = near_bear_ob or (active_bear_obs[-1] if active_bear_obs else None)
         if ob:
-            entry = ob["bottom"] if last_close < ob["bottom"] else last_close
+            entry = last_close if is_early_sell else (ob["bottom"] if last_close < ob["bottom"] else last_close)
             stop_loss = round(ob["top"] + atr * 0.4, 2)
             risk = max(stop_loss - entry, atr * 0.8)
             entry = round(entry, 2)
@@ -759,60 +970,86 @@ def _build_trade_plan(
             tp2 = round(max(0.01, entry - risk * 3.0), 2)
 
             if breakout_status == "CONFIRMED_BREAKDOWN":
+                tier = "CONFIRMED"
                 tag = "SELL • CONFIRMED BREAKDOWN"
                 action = "STRONG SELL / EXIT (BREAKDOWN)"
                 strength = min(100, (100 - tech_score) + 20)
+            elif is_early_sell:
+                tier = "SOLID_EARLY"
+                tag = "EARLY SELL • PRE-BREAKDOWN" if early["kind"] == "EARLY_PRE_BREAKDOWN_SQUEEZE" else "EARLY SELL • BSL/OB REJECT"
+                action = f"SOLID EARLY SELL / EXIT (Trigger: {early.get('trigger_price')})"
+                strength = max(100 - tech_score, early.get("quality", 72))
             elif has_bear_sweep:
+                tier = "CONFIRMED"
                 tag = "SELL • BSL LIQUIDITY TRAP"
                 action = "SELL / EXIT (BSL SWEEP)"
                 strength = min(100, (100 - tech_score) + 16)
             elif near_bear_ob:
+                tier = "CONFIRMED"
                 tag = "SELL • BEARISH OB REJECT"
                 action = "SELL AT SUPPLY OB"
                 strength = min(100, (100 - tech_score) + 14)
             else:
+                tier = "CONFIRMED"
                 tag = "SELL • BEARISH TREND + OB"
                 action = "SELL / AVOID LONGS"
                 strength = 100 - tech_score
 
             return {
                 "signal_side": "SELL",
+                "signal_tier": tier,
                 "signal_tag": tag,
                 "signal_strength": strength,
+                "trigger_price": early.get("trigger_price") if is_early_sell else None,
                 "action": action,
                 "bias": "BEARISH",
-                "entry_zone": f"{ob['bottom']} – {ob['top']} (Resistance: {entry})",
+                "entry_zone": f"{entry} (Early Exit) | OB: {ob['bottom']}–{ob['top']}" if is_early_sell else f"{ob['bottom']} – {ob['top']} (Resistance: {entry})",
                 "entry": entry,
                 "stop_loss": stop_loss,
                 "tp1": tp1,
                 "tp2": tp2,
                 "rr": "1:2.0 / 1:3.0",
-                "reason": f"{tag}: Bearish OB ({ob['bottom']}-{ob['top']})" + (" + BSL Sweep" if has_bear_sweep else "") + ".",
+                "reason": early["note"] if is_early_sell else (f"{tag}: Bearish OB ({ob['bottom']}-{ob['top']})" + (" + BSL Sweep" if has_bear_sweep else "") + "."),
             }
 
         entry = round(last_close, 2)
-        stop_loss = round(entry + atr * 1.5, 2)
+        stop_loss = round(entry + atr * 1.4, 2)
         risk = max(stop_loss - entry, 0.01)
-        tag = "SELL • CONFIRMED BREAKDOWN" if breakout_status == "CONFIRMED_BREAKDOWN" else "SELL • BEARISH STRUCTURE"
+        if is_early_sell:
+            tier = "SOLID_EARLY"
+            tag = "EARLY SELL • PRE-BREAKDOWN"
+            action = f"SOLID EARLY SELL / EXIT (Trigger: {early.get('trigger_price')})"
+            strength = max(100 - tech_score, early.get("quality", 72))
+            reason = early["note"]
+        else:
+            tier = "CONFIRMED"
+            tag = "SELL • CONFIRMED BREAKDOWN" if breakout_status == "CONFIRMED_BREAKDOWN" else "SELL • BEARISH STRUCTURE"
+            action = "CONFIRMED BREAKDOWN — SELL / EXIT"
+            strength = min(100, (100 - tech_score) + 10)
+            reason = "Bearish market structure; exit longs & wait for SSL sweep + Bullish CHoCH."
         return {
             "signal_side": "SELL",
+            "signal_tier": tier,
             "signal_tag": tag,
-            "signal_strength": min(100, (100 - tech_score) + 10),
-            "action": "CONFIRMED BREAKDOWN — SELL / EXIT",
+            "signal_strength": strength,
+            "trigger_price": early.get("trigger_price") if is_early_sell else None,
+            "action": action,
             "bias": "BEARISH",
-            "entry_zone": f"{entry} – {round(entry + atr * 0.5, 2)}",
+            "entry_zone": f"{entry} – {round(entry + atr * 0.4, 2)}",
             "entry": entry,
             "stop_loss": stop_loss,
             "tp1": round(max(0.01, entry - risk * 2.0), 2),
             "tp2": round(max(0.01, entry - risk * 3.0), 2),
             "rr": "1:2.0 / 1:3.0",
-            "reason": "Bearish market structure; exit longs & wait for SSL sweep + Bullish CHoCH.",
+            "reason": reason,
         }
 
     return {
         "signal_side": "WAIT",
+        "signal_tier": "WAIT",
         "signal_tag": "WAIT • CONSOLIDATION",
         "signal_strength": 50,
+        "trigger_price": None,
         "action": "WAIT — NO CLEAR EDGE",
         "bias": "NEUTRAL",
         "entry_zone": "Wait for BOS / Sweep",
