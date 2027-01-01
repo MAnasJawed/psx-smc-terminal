@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PSX SMC Pro Terminal — Multi-Timeframe Breakouts, Order Blocks & Fundamentals</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <div>
+        <h1>PSX SMC Pro</h1>
+        <p>Liquidity • Order Blocks • Breakouts • Fundamentals</p>
+      </div>
+    </div>
+
+    <div class="controls">
+      <div class="symbol-box">
+        <div class="search-wrap">
+          <input id="symbolInput" type="text" value="OGDC" autocomplete="off" placeholder="Search PSX symbol or company name (e.g. OGDC, Lucky, Worldcall)" />
+          <div id="searchDropdown" class="search-dropdown hidden"></div>
+        </div>
+        <button id="analyzeBtn" class="btn btn-primary">Analyze</button>
+      </div>
+
+      <div class="tf-group" id="tfGroup">
+        <button class="tf-btn" data-tf="15m">15m</button>
+        <button class="tf-btn" data-tf="1h">1H</button>
+        <button class="tf-btn" data-tf="4h">4H</button>
+        <button class="tf-btn active" data-tf="1d">1D</button>
+        <button class="tf-btn" data-tf="1w">1W</button>
+        <button class="tf-btn" data-tf="1M">1M</button>
+      </div>
+
+      <div class="action-group">
+        <button id="allStocksBtn" class="btn btn-ghost">All PSX Stocks (<span id="stockCountBadge">--</span>)</button>
+        <button id="scannerTabBtn" class="btn btn-ghost">PSX Scanner</button>
+        <button id="csvModalBtn" class="btn btn-ghost">Upload CSV</button>
+        <button id="pineModalBtn" class="btn btn-accent">TradingView Pine Script</button>
+      </div>
+    </div>
+  </header>
+
+  <div id="statusBanner" class="status-banner">
+    <span id="dataModeBadge" class="badge badge-neutral">Loading...</span>
+    <span id="dataSourceText">Connecting to PSX terminal backend...</span>
+  </div>
+
+  <main id="analyzerView" class="main-grid">
+    <!-- Auto-Detected BUY & SELL Dashboard Board (Loads automatically without manual search) -->
+    <section class="signals-wrapper card">
+      <div class="signals-toolbar">
+        <div class="signals-title-group">
+          <strong>LIVE PSX AUTO SIGNALS BOARD</strong>
+          <span id="signalsSummaryText" class="muted-note">Scanning 78 PSX stocks...</span>
+        </div>
+        <div class="signals-filter-group" id="signalsFilterGroup">
+          <button class="sig-filter-btn active" data-filter="ALL">All Setups</button>
+          <button class="sig-filter-btn" data-filter="BREAKOUT">Confirmed Breakouts/Breakdowns</button>
+          <button class="sig-filter-btn" data-filter="OB">Order Blocks</button>
+          <button class="sig-filter-btn" data-filter="SWEEP">Liquidity Sweeps</button>
+          <button class="btn btn-ghost refresh-signals-btn" title="Refresh Auto Signals">↻ Refresh</button>
+        </div>
+      </div>
+
+      <div class="signals-board">
+        <div class="signals-panel signals-panel-buy">
+          <div class="signals-head">
+            <div>
+              <span class="badge badge-green" id="buyCountBadge">BUY (0)</span>
+              <strong>Strong BUY Setups (Breakout • Bullish OB • SSL Sweep)</strong>
+            </div>
+          </div>
+          <div id="buySignalsGrid" class="signals-grid">
+            <div class="muted-note">Scanning PSX stocks for BUY breakouts, Order Blocks & liquidity sweeps...</div>
+          </div>
+        </div>
+
+        <div class="signals-panel signals-panel-sell">
+          <div class="signals-head">
+            <div>
+              <span class="badge badge-red" id="sellCountBadge">SELL (0)</span>
+              <strong>Strong SELL / Exit Setups (Breakdown • Bearish OB • BSL Trap)</strong>
+            </div>
+            <span id="signalsTfLabel" class="muted-note">TF: 1D</span>
+          </div>
+          <div id="sellSignalsGrid" class="signals-grid">
+            <div class="muted-note">Scanning PSX stocks for SELL breakdowns, Supply OBs & BSL traps...</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Top Decision & Conviction Strip -->
+    <section class="decision-strip">
+      <div class="card decision-card">
+        <div class="card-label">COMPOSITE CONVICTION</div>
+        <div class="score-row">
+          <span id="compositeScore" class="big-score">--</span>
+          <span id="verdictBadge" class="verdict-pill">--</span>
+        </div>
+        <div class="sub-scores">
+          <span>MTF Tech: <strong id="mtfScoreVal">--</strong></span>
+          <span>Fundamentals: <strong id="fundScoreVal">--</strong></span>
+          <span>Sentiment: <strong id="sentScoreVal">--</strong></span>
+        </div>
+      </div>
+
+      <div class="card decision-card">
+        <div class="card-label">BREAKOUT / BREAKDOWN CONFIRMATION</div>
+        <div id="breakoutBadge" class="status-title">--</div>
+        <p id="breakoutNote" class="muted-note">--</p>
+      </div>
+
+      <div class="card decision-card trade-plan-card">
+        <div class="card-head-row">
+          <span class="card-label">ACTIONABLE ENTRY / EXIT PLAN</span>
+          <span id="tradeSideBadge" class="badge badge-neutral">WAIT</span>
+        </div>
+        <div id="tradeAction" class="status-title">--</div>
+        <div class="plan-grid">
+          <div><span>Entry Zone</span><strong id="planEntry">--</strong></div>
+          <div><span>Stop Loss</span><strong id="planSL" class="text-red">--</strong></div>
+          <div><span>TP1 (1:2)</span><strong id="planTP1" class="text-green">--</strong></div>
+          <div><span>TP2 (1:3)</span><strong id="planTP2" class="text-green">--</strong></div>
+        </div>
+        <p id="planReason" class="muted-note">--</p>
+      </div>
+    </section>
+
+    <!-- Chart + Right Sidebar -->
+    <section class="workspace-row">
+      <div class="card chart-card">
+        <div class="chart-header">
+          <div>
+            <h2 id="chartTitle">OGDC — 1D</h2>
+            <span id="chartOhlc" class="ohlc-readout">Hover chart to inspect candles, Order Blocks & Liquidity</span>
+          </div>
+          <div class="chart-controls-right">
+            <div class="chart-toggles" id="smcToggles">
+              <label><input type="checkbox" id="toggleOB" checked /> Order Blocks</label>
+              <label><input type="checkbox" id="toggleLiq" checked /> Liquidity (BSL/SSL)</label>
+              <label><input type="checkbox" id="toggleEMA" checked /> EMA 20/50/200</label>
+              <label><input type="checkbox" id="togglePlan" checked /> Entry/SL/TP</label>
+            </div>
+          </div>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="smcChart"></canvas>
+          <div id="noChartOverlay" class="no-chart-overlay hidden"></div>
+        </div>
+        <div id="snapshotFooter" class="snapshot-footer hidden"></div>
+      </div>
+
+      <aside class="sidebar">
+        <!-- PSX Edge-Case Guards -->
+        <div class="card">
+          <div class="card-head-row">
+            <span class="card-label">PSX EDGE-CASE GUARDS</span>
+            <span id="edgeRiskBadge" class="badge">--</span>
+          </div>
+          <ul id="edgeCaseList" class="edge-list"></ul>
+        </div>
+
+        <!-- MTF Alignment Matrix -->
+        <div class="card">
+          <div class="card-label">MULTI-TIMEFRAME MATRIX (15m – 1M)</div>
+          <table class="mtf-table">
+            <thead>
+              <tr>
+                <th>TF</th>
+                <th>Trend</th>
+                <th>Status</th>
+                <th>RSI</th>
+                <th>RVOL</th>
+              </tr>
+            </thead>
+            <tbody id="mtfTableBody"></tbody>
+          </table>
+        </div>
+      </aside>
+    </section>
+
+    <!-- Bottom 3-Column Breakdown: SMC Zones | Technicals | Fundamentals & Sentiment -->
+    <section class="bottom-grid">
+      <div class="card">
+        <div class="card-label">ACTIVE ORDER BLOCKS & LIQUIDITY POOLS</div>
+        <div id="smcZonesBox" class="zones-list"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-label">TECHNICAL INDICATORS & MOMENTUM</div>
+        <div id="technicalsGrid" class="kv-grid"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head-row">
+          <span class="card-label">FUNDAMENTALS & SENTIMENT</span>
+          <span id="sentimentBadge" class="badge">--</span>
+        </div>
+        <div id="fundamentalsGrid" class="kv-grid"></div>
+        <div class="ann-header">Recent Corporate Announcements (NLP Sentiment)</div>
+        <ul id="announcementsList" class="ann-list"></ul>
+      </div>
+    </section>
+  </main>
+
+  <!-- PSX Scanner View -->
+  <section id="scannerView" class="scanner-wrap hidden">
+    <div class="card">
+      <div class="scanner-head">
+        <div>
+          <h2>PSX Blue-Chip SMC & Breakout Scanner</h2>
+          <p class="muted-note">Scans liquid PSX stocks for confirmed breakouts, breakdowns, Order Blocks & RVOL spikes.</p>
+        </div>
+        <div class="scanner-controls">
+          <input id="scannerSearchInput" type="text" placeholder="Filter symbol / name (optional)" />
+          <select id="scannerSectorSelect">
+            <option value="">All Sectors (Top Liquid)</option>
+          </select>
+          <select id="scannerTfSelect">
+            <option value="1d" selected>1D (Daily)</option>
+            <option value="4h">4H (Swing)</option>
+            <option value="1h">1H (Intraday)</option>
+            <option value="1w">1W (Weekly)</option>
+          </select>
+          <button id="runScannerBtn" class="btn btn-primary">Run Scan</button>
+          <button id="backToChartBtn" class="btn btn-ghost">Back to Terminal</button>
+        </div>
+      </div>
+      <div class="table-scroll">
+        <table class="scanner-table">
+          <thead>
+            <tr>
+              <th>Symbol</th>
+              <th>Signal</th>
+              <th>Sector</th>
+              <th>Price</th>
+              <th>Chg %</th>
+              <th>Trend</th>
+              <th>Breakout / Structure</th>
+              <th>Tech Score</th>
+              <th>RSI(14)</th>
+              <th>RVOL</th>
+              <th>Edge Risk</th>
+              <th>Suggested Action</th>
+            </tr>
+          </thead>
+          <tbody id="scannerTableBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- All PSX Stocks Directory Modal -->
+  <div id="allStocksModal" class="modal hidden">
+    <div class="modal-content card modal-wide">
+      <div class="modal-head">
+        <h3>All PSX Listed Stocks (<span id="dirTotalCount">0</span>)</h3>
+        <button class="close-modal btn btn-ghost" data-close="allStocksModal">✕</button>
+      </div>
+      <div class="dir-filters">
+        <input id="dirSearchInput" type="text" placeholder="Search by short form (e.g. WTL, BOP, SAZEW) or full company name (e.g. Fauji, Dewan, Cement)..." />
+        <select id="dirSectorSelect">
+          <option value="">All Sectors</option>
+        </select>
+        <select id="dirSortSelect">
+          <option value="az">Sort: A – Z</option>
+          <option value="cap_asc">Market Cap: Smallest → Largest</option>
+          <option value="cap_desc">Market Cap: Largest → Smallest</option>
+        </select>
+        <button id="refreshDirectoryBtn" class="btn btn-ghost">Sync Live PSX</button>
+      </div>
+      <div class="dir-table-wrap">
+        <table class="scanner-table">
+          <thead>
+            <tr>
+              <th>Symbol (Short)</th>
+              <th>Full Company Name</th>
+              <th>Sector</th>
+              <th>Mkt Cap</th>
+              <th>Price</th>
+              <th>Type</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody id="dirTableBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- CSV Upload Modal -->
+  <div id="csvModal" class="modal hidden">
+    <div class="modal-content card">
+      <div class="modal-head">
+        <h3>Analyze TradingView / PSX CSV</h3>
+        <button class="close-modal btn btn-ghost" data-close="csvModal">✕</button>
+      </div>
+      <p class="muted-note">Export any PSX chart from TradingView (`Export chart data`) and upload it here to run full SMC, Liquidity, Order Blocks, and PSX Edge-Case checks.</p>
+      <div class="form-row">
+        <label>Symbol: <input id="csvSymbol" type="text" value="OGDC" /></label>
+        <label>CSV Base Timeframe:
+          <select id="csvBaseTf">
+            <option value="15m">15m</option>
+            <option value="1h">1H</option>
+            <option value="4h">4H</option>
+            <option value="1d" selected>1D</option>
+          </select>
+        </label>
+      </div>
+      <input id="csvFileInput" type="file" accept=".csv,.txt" />
+      <button id="submitCsvBtn" class="btn btn-primary">Run SMC Engine on CSV</button>
+    </div>
+  </div>
+
+  <!-- Pine Script Modal -->
+  <div id="pineModal" class="modal hidden">
+    <div class="modal-content card modal-wide">
+      <div class="modal-head">
+        <h3>TradingView Pine Script v5 (`psx_smc_pro.pine`)</h3>
+        <button class="close-modal btn btn-ghost" data-close="pineModal">✕</button>
+      </div>
+      <p class="muted-note">Copy this script into TradingView ➔ Pine Editor ➔ Add to Chart on any <code>PSX:</code> ticker (e.g. <code>PSX:OGDC</code>, <code>PSX:LUCK</code>, <code>PSX:KSE100</code>).</p>
+      <textarea id="pineCodeBox" readonly rows="16"></textarea>
+      <div class="modal-actions">
+        <button id="copyPineBtn" class="btn btn-primary">Copy Pine Script</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
