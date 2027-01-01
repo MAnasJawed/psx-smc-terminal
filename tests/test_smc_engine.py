@@ -61,6 +61,41 @@ class TestPSXSMCEngine(unittest.TestCase):
         self.assertIn("BUY", res["trade_plan"]["signal_tag"])
         self.assertIsNotNone(res["trade_plan"]["stop_loss"])
 
+    def test_solid_early_breakout_and_anti_fake_guard(self) -> None:
+        # Build base candles with swing high at 110 and higher low at 103
+        base_ts = 1_750_000_000
+        candles = []
+        for i in range(25):
+            candles.append(Candle(time=base_ts + i * 86400, open=99, high=101, low=98, close=100, volume=50000))
+        seq = [
+            (100, 105, 99, 104, 52000),
+            (104, 110.0, 103, 109, 60000),   # Unbroken swing high 110.0
+            (109, 109.2, 104, 105, 48000),
+            (105, 106, 101, 102, 46000),     # Low 101
+            (102, 107, 101.5, 106, 52000),
+            (106, 107.5, 105, 106.5, 50000),
+            (106.5, 107.0, 103.5, 104, 47000), # Higher low 103.5
+            (104, 107.2, 103.8, 107, 52000),
+            (107, 109.2, 106, 108.0, 51000),  # Forms no confirmed pivot high yet (<2 bars right)
+        ]
+        for k, (o, h, l, c, v) in enumerate(seq):
+            candles.append(Candle(time=base_ts + (25 + k) * 86400, open=o, high=h, low=l, close=c, volume=v))
+
+        # 1) Fake wick candle (tiny body, low vol) must NOT trigger SOLID_EARLY_BREAKOUT
+        fake_candles = candles + [Candle(time=base_ts + 34 * 86400, open=108.0, high=109.8, low=106.5, close=108.2, volume=30000)]
+        res_fake = analyze_timeframe(fake_candles, "1d")
+        self.assertFalse(res_fake["early_signal"]["active"])
+
+        # 2) Solid early coil (108.8 = 1.1% below 110, strong body closing near high, 1.5x volume) MUST trigger
+        early_candles = candles + [Candle(time=base_ts + 34 * 86400, open=107.4, high=109.1, low=107.3, close=108.9, volume=85000)]
+        res_early = analyze_timeframe(early_candles, "1d")
+        self.assertTrue(res_early["early_signal"]["active"])
+        self.assertEqual(res_early["early_signal"]["side"], "BUY")
+        self.assertEqual(res_early["breakout_status"], "SOLID_EARLY_BREAKOUT")
+        self.assertEqual(res_early["trade_plan"]["signal_tier"], "SOLID_EARLY")
+        self.assertEqual(res_early["trade_plan"]["signal_side"], "BUY")
+        self.assertEqual(res_early["trade_plan"]["trigger_price"], 110.0)
+
     def test_circuit_lock_detection(self) -> None:
         candles = _make_trend_candles()
         prev_c = candles[-1].close
