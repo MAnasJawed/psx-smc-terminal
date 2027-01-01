@@ -1,0 +1,237 @@
+// This source code is subject to the terms of the Mozilla Public License 2.0
+// © PSX SMC Pro Terminal — Multi-Timeframe Liquidity, Order Blocks & Confirmed Breakout/Breakdown Engine
+//@version=5
+indicator("PSX SMC Pro [MTF + OB + Liquidity + Edge Guards]", overlay=true, max_boxes_count=80, max_lines_count=80, max_labels_count=120)
+
+// ==========================================
+// 1. INPUTS & PSX EDGE-CASE CONTROLS
+// ==========================================
+grpStruct = "1. Structure & Confirmation"
+swingLen      = input.int(4, "Swing Pivot Length", minval=2, maxval=15, group=grpStruct)
+volMult       = input.float(1.25, "Breakout Volume Multiplier (vs 20 SMA)", minval=0.5, step=0.05, group=grpStruct)
+minBodyRatio  = input.float(0.35, "Min Body/Range Ratio (Anti-Wick Trap)", minval=0.1, maxval=0.9, step=0.05, group=grpStruct)
+
+grpEdge = "2. PSX Edge-Case Filters"
+enableLockFilter = input.bool(true, "Filter PSX Circuit Locks (Upper/Lower Cap)", group=grpEdge)
+lockThresholdPct = input.float(7.1, "Circuit Lock % Threshold", minval=4.0, maxval=10.0, step=0.1, group=grpEdge)
+enableGapFilter  = input.bool(true, "Guard Abnormal / XD Ex-Dividend Gaps", group=grpEdge)
+gapAtrMult       = input.float(2.5, "Abnormal Gap ATR Multiplier", minval=1.5, maxval=6.0, step=0.25, group=grpEdge)
+
+grpSMC = "3. Order Blocks & Liquidity"
+showOB       = input.bool(true, "Show Unmitigated Order Blocks", group=grpSMC)
+showLiq      = input.bool(true, "Show BSL / SSL Liquidity Levels", group=grpSMC)
+showSweeps   = input.bool(true, "Highlight Liquidity Sweeps", group=grpSMC)
+showMTFTable = input.bool(true, "Show 15m -> 1M MTF Alignment Matrix", group=grpSMC)
+liqTolAtr    = input.float(0.35, "Equal High/Low Tolerance (x ATR)", minval=0.1, maxval=1.0, step=0.05, group=grpSMC)
+
+// ==========================================
+// 2. CORE METRICS & PSX EDGE-CASE GUARDS
+// ==========================================
+atr14   = ta.atr(14)
+volSma  = ta.sma(volume, 20)
+rvol    = volSma > 0 ? volume / volSma : 1.0
+rsi14   = ta.rsi(close, 14)
+ema20   = ta.ema(close, 20)
+ema50   = ta.ema(close, 50)
+ema200  = ta.ema(close, 200)
+
+barRange   = high - low
+barBody    = math.abs(close - open)
+bodyRatio  = barRange > 0 ? barBody / barRange : 0.0
+pctMove    = close[1] > 0 ? ((close - close[1]) / close[1]) * 100.0 : 0.0
+
+// PSX Edge Case 1: Circuit Breaker Lock (zero/tiny range on cap move or locked close)
+isFlatLock = barRange <= math.max(close[1] * 0.0008, syminfo.mintick * 2) and math.abs(pctMove) >= 4.5
+isCapLock  = math.abs(pctMove) >= lockThresholdPct and (close == high or close == low)
+isCircuitLocked = enableLockFilter and (isFlatLock or isCapLock)
+
+// PSX Edge Case 2: Abnormal Gap / Ex-Dividend (XD) Gap Guard
+gapSize = math.abs(open - close[1])
+isAbnormalGap = enableGapFilter and gapSize > math.max(atr14 * gapAtrMult, close[1] * 0.035)
+
+// PSX Edge Case 3: Wick Trap (Thin-volume spike)
+isWickTrap = barRange > atr14 * 1.4 and bodyRatio < 0.22 and rvol < 0.9
+
+plot(ema20, "EMA 20", color=color.new(#38bdf8, 35), linewidth=1)
+plot(ema50, "EMA 50", color=color.new(#f59e0b, 25), linewidth=1)
+plot(ema200, "EMA 200", color=color.new(#a855f7, 25), linewidth=2)
+
+// ==========================================
+// 3. SWING STRUCTURE (BOS / CHoCH) & LIQUIDITY
+// ==========================================
+ph = ta.pivothigh(high, swingLen, swingLen)
+pl = ta.pivotlow(low, swingLen, swingLen)
+
+var float lastSH = na
+var float prevSH = na
+var int   lastSHBar = na
+var bool  shBroken = false
+
+var float lastSL = na
+var float prevSL = na
+var int   lastSLBar = na
+var bool  slBroken = false
+
+var int trend = 0 // 1 = Bullish, -1 = Bearish
+
+if not na(ph)
+    prevSH := lastSH
+    lastSH := ph
+    lastSHBar := bar_index - swingLen
+    shBroken := false
+
+if not na(pl)
+    prevSL := lastSL
+    lastSL := pl
+    lastSLBar := bar_index - swingLen
+    slBroken := false
+
+// Liquidity Pools (Equal Highs = BSL, Equal Lows = SSL)
+eqTol = math.max(atr14 * liqTolAtr, close * 0.004)
+isEQH = not na(ph) and not na(prevSH) and math.abs(ph - prevSH) <= eqTol
+isEQL = not na(pl) and not na(prevSL) and math.abs(pl - prevSL) <= eqTol
+
+if showLiq and isEQH
+    line.new(bar_index - swingLen, math.max(ph, prevSH), bar_index + 12, math.max(ph, prevSH), color=color.new(#ef4444, 25), style=line.style_dotted, width=1)
+    label.new(bar_index - swingLen, math.max(ph, prevSH), "BSL (EQH)", style=label.style_label_down, color=color.new(#ef4444, 75), textcolor=#fca5a5, size=size.tiny)
+
+if showLiq and isEQL
+    line.new(bar_index - swingLen, math.min(pl, prevSL), bar_index + 12, math.min(pl, prevSL), color=color.new(#10b981, 25), style=line.style_dotted, width=1)
+    label.new(bar_index - swingLen, math.min(pl, prevSL), "SSL (EQL)", style=label.style_label_up, color=color.new(#10b981, 75), textcolor=#6ee7b7, size=size.tiny)
+
+// Liquidity Sweeps (Wick grab + rejection close back inside)
+bullSweep = showSweeps and not na(lastSL) and low < lastSL and close > lastSL and not isCircuitLocked
+bearSweep = showSweeps and not na(lastSH) and high > lastSH and close < lastSH and not isCircuitLocked
+
+plotshape(bullSweep, title="Bullish SSL Sweep", style=shape.triangleup, location=location.belowbar, color=#22c55e, text="SWEEP", textcolor=#22c55e, size=size.tiny)
+plotshape(bearSweep, title="Bearish BSL Sweep", style=shape.triangledown, location=location.abovebar, color=#ef4444, text="SWEEP", textcolor=#ef4444, size=size.tiny)
+
+// ==========================================
+// 4. CONFIRMED BREAKOUT / BREAKDOWN + ORDER BLOCKS
+// ==========================================
+var box[] bullOBs = array.new_box()
+var box[] bearOBs = array.new_box()
+
+bullBreakRaw = not na(lastSH) and not shBroken and close > lastSH and not isCircuitLocked
+bearBreakRaw = not na(lastSL) and not slBroken and close < lastSL and not isCircuitLocked
+
+// Confirmation requires Volume Spike + Healthy Candle Body + Not an unconfirmed gap alone
+bullConfirmed = bullBreakRaw and rvol >= volMult and bodyRatio >= minBodyRatio and not isAbnormalGap
+bearConfirmed = bearBreakRaw and rvol >= volMult and bodyRatio >= minBodyRatio and not isAbnormalGap
+
+if bullBreakRaw
+    shBroken := true
+    evTxt = trend == -1 ? "CHoCH ▲" : "BOS ▲"
+    trend := 1
+    lblColor = bullConfirmed ? #10b981 : #eab308
+    lblText  = bullConfirmed ? (evTxt + " CONFIRMED") : (evTxt + " (Low Vol)")
+    label.new(bar_index, high, lblText, style=label.style_label_down, color=color.new(lblColor, 20), textcolor=color.white, size=size.tiny)
+
+    // Draw Bullish Order Block (last bearish candle within last 8 bars)
+    if showOB
+        int obIdx = na
+        for j = 1 to 8
+            if close[j] < open[j]
+                obIdx := j
+                break
+        if not na(obIdx)
+            float obTop = math.max(open[obIdx], high[obIdx])
+            float obBot = low[obIdx]
+            b = box.new(bar_index - obIdx, obTop, bar_index + 25, obBot, border_color=color.new(#10b981, 30), bgcolor=color.new(#10b981, 82), text="Bull OB", text_color=#6ee7b7, text_size=size.tiny)
+            array.push(bullOBs, b)
+            if array.size(bullOBs) > 6
+                box.delete(array.shift(bullOBs))
+
+if bearBreakRaw
+    slBroken := true
+    evTxt = trend == 1 ? "CHoCH ▼" : "BOS ▼"
+    trend := -1
+    lblColor = bearConfirmed ? #ef4444 : #eab308
+    lblText  = bearConfirmed ? (evTxt + " CONFIRMED") : (evTxt + " (Low Vol)")
+    label.new(bar_index, low, lblText, style=label.style_label_up, color=color.new(lblColor, 20), textcolor=color.white, size=size.tiny)
+
+    // Draw Bearish Order Block (last bullish candle within last 8 bars)
+    if showOB
+        int obIdx = na
+        for j = 1 to 8
+            if close[j] > open[j]
+                obIdx := j
+                break
+        if not na(obIdx)
+            float obTop = high[obIdx]
+            float obBot = math.min(open[obIdx], low[obIdx])
+            b = box.new(bar_index - obIdx, obTop, bar_index + 25, obBot, border_color=color.new(#ef4444, 30), bgcolor=color.new(#ef4444, 82), text="Bear OB", text_color=#fca5a5, text_size=size.tiny)
+            array.push(bearOBs, b)
+            if array.size(bearOBs) > 6
+                box.delete(array.shift(bearOBs))
+
+// Extend active unmitigated Order Blocks & remove mitigated ones
+if array.size(bullOBs) > 0
+    for idx = array.size(bullOBs) - 1 to 0
+        bx = array.get(bullOBs, idx)
+        if close < box.get_bottom(bx)
+            box.delete(bx)
+            array.remove(bullOBs, idx)
+        else
+            box.set_right(bx, bar_index + 15)
+
+if array.size(bearOBs) > 0
+    for idx = array.size(bearOBs) - 1 to 0
+        bx = array.get(bearOBs, idx)
+        if close > box.get_top(bx)
+            box.delete(bx)
+            array.remove(bearOBs, idx)
+        else
+            box.set_right(bx, bar_index + 15)
+
+// Highlight PSX Edge-Case Bars
+barcolor(isCircuitLocked ? color.new(#f97316, 0) : isAbnormalGap ? color.new(#a855f7, 0) : na)
+
+// ==========================================
+// 5. MULTI-TIMEFRAME MATRIX (15m, 1H, 4H, 1D, 1W, 1M)
+// ==========================================
+f_tfStatus() =>
+    _ema20 = ta.ema(close, 20)
+    _ema50 = ta.ema(close, 50)
+    _rsi   = ta.rsi(close, 14)
+    _bias  = close > _ema20 and _ema20 > _ema50 ? 1 : (close < _ema20 and _ema20 < _ema50 ? -1 : 0)
+    [_bias, _rsi]
+
+[b15, r15] = request.security(syminfo.tickerid, "15",  f_tfStatus(), lookahead=barmerge.lookahead_off)
+[b1h, r1h] = request.security(syminfo.tickerid, "60",  f_tfStatus(), lookahead=barmerge.lookahead_off)
+[b4h, r4h] = request.security(syminfo.tickerid, "240", f_tfStatus(), lookahead=barmerge.lookahead_off)
+[b1d, r1d] = request.security(syminfo.tickerid, "D",   f_tfStatus(), lookahead=barmerge.lookahead_off)
+[b1w, r1w] = request.security(syminfo.tickerid, "W",   f_tfStatus(), lookahead=barmerge.lookahead_off)
+[b1m, r1m] = request.security(syminfo.tickerid, "M",   f_tfStatus(), lookahead=barmerge.lookahead_off)
+
+f_fillRow(tbl, rowIdx, tfName, biasVal, rsiVal) =>
+    tStr = biasVal == 1 ? "BULLISH" : (biasVal == -1 ? "BEARISH" : "NEUTRAL")
+    tCol = biasVal == 1 ? #10b981 : (biasVal == -1 ? #ef4444 : #94a3b8)
+    table.cell(tbl, 0, rowIdx, tfName, text_color=color.white, text_size=size.tiny, bgcolor=color.new(#0f172a, 15))
+    table.cell(tbl, 1, rowIdx, tStr, text_color=tCol, text_size=size.tiny, bgcolor=color.new(#0f172a, 15))
+    table.cell(tbl, 2, rowIdx, na(rsiVal) ? "-" : str.tostring(rsiVal, "#.0"), text_color=#cbd5e1, text_size=size.tiny, bgcolor=color.new(#0f172a, 15))
+
+if showMTFTable and barstate.islast
+    var table mtfTbl = table.new(position.top_right, 3, 8, border_width=1, border_color=#1e293b)
+    table.cell(mtfTbl, 0, 0, "TF", text_color=#94a3b8, text_size=size.tiny, bgcolor=#1e293b)
+    table.cell(mtfTbl, 1, 0, "BIAS", text_color=#94a3b8, text_size=size.tiny, bgcolor=#1e293b)
+    table.cell(mtfTbl, 2, 0, "RSI", text_color=#94a3b8, text_size=size.tiny, bgcolor=#1e293b)
+    f_fillRow(mtfTbl, 1, "15m", b15, r15)
+    f_fillRow(mtfTbl, 2, "1H",  b1h, r1h)
+    f_fillRow(mtfTbl, 3, "4H",  b4h, r4h)
+    f_fillRow(mtfTbl, 4, "1D",  b1d, r1d)
+    f_fillRow(mtfTbl, 5, "1W",  b1w, r1w)
+    f_fillRow(mtfTbl, 6, "1M",  b1m, r1m)
+    edgeTxt = isCircuitLocked ? "LOCKED!" : isAbnormalGap ? "GAP/XD!" : isWickTrap ? "WICK TRAP" : "CLEAN"
+    edgeCol = isCircuitLocked or isAbnormalGap ? #f97316 : #10b981
+    table.cell(mtfTbl, 0, 7, "PSX EDGE", text_color=#94a3b8, text_size=size.tiny, bgcolor=#1e293b)
+    table.cell(mtfTbl, 1, 7, edgeTxt, text_color=edgeCol, text_size=size.tiny, bgcolor=#1e293b)
+    table.cell(mtfTbl, 2, 7, "RVOL " + str.tostring(rvol, "#.0") + "x", text_color=#38bdf8, text_size=size.tiny, bgcolor=#1e293b)
+
+// ==========================================
+// 6. ALERTS
+// ==========================================
+alertcondition(bullConfirmed, title="PSX Confirmed Breakout", message="PSX Confirmed Bullish Breakout on {{ticker}} ({{interval}}) at {{close}}")
+alertcondition(bearConfirmed, title="PSX Confirmed Breakdown", message="PSX Confirmed Bearish Breakdown on {{ticker}} ({{interval}}) at {{close}}")
+alertcondition(bullSweep, title="PSX Bullish Liquidity Sweep", message="PSX Sell-Side Liquidity Sweep on {{ticker}} ({{interval}}) at {{close}}")
+alertcondition(bearSweep, title="PSX Bearish Liquidity Sweep", message="PSX Buy-Side Liquidity Sweep on {{ticker}} ({{interval}}) at {{close}}")
