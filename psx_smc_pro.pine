@@ -184,6 +184,21 @@ if array.size(bearOBs) > 0
         else
             box.set_right(bx, bar_index + 15)
 
+// ==========================================
+// 4B. SOLID EARLY PRE-BREAKOUT / PRE-BREAKDOWN (ANTI-FAKE)
+// ==========================================
+closePos = barRange > 0 ? (close - low) / barRange : 0.5
+distToRes = not na(lastSH) and lastSH > close ? (lastSH - close) / close : 999.0
+distToSup = not na(lastSL) and close > lastSL ? (close - lastSL) / close : 999.0
+higherLow = not na(lastSL) and not na(prevSL) and lastSL > prevSL
+lowerHigh = not na(lastSH) and not na(prevSH) and lastSH < prevSH
+
+earlyBullSolid = not bullBreakRaw and not isCircuitLocked and not isAbnormalGap and not isWickTrap and close > open and bodyRatio >= 0.42 and closePos >= 0.62 and rvol >= 1.15 and ((distToRes >= 0.001 and distToRes <= 0.028 and (higherLow or close > ema20)) or bullSweep)
+earlyBearSolid = not bearBreakRaw and not isCircuitLocked and not isAbnormalGap and not isWickTrap and close < open and bodyRatio >= 0.42 and closePos <= 0.38 and rvol >= 1.15 and ((distToSup >= 0.001 and distToSup <= 0.028 and (lowerHigh or close < ema20)) or bearSweep)
+
+plotshape(earlyBullSolid, title="Solid Early BUY", style=shape.labelup, location=location.belowbar, color=color.new(#0ea5e9, 15), text="EARLY BUY", textcolor=color.white, size=size.tiny)
+plotshape(earlyBearSolid, title="Solid Early SELL", style=shape.labeldown, location=location.abovebar, color=color.new(#f97316, 15), text="EARLY SELL", textcolor=color.white, size=size.tiny)
+
 // Highlight PSX Edge-Case Bars
 barcolor(isCircuitLocked ? color.new(#f97316, 0) : isAbnormalGap ? color.new(#a855f7, 0) : na)
 
@@ -231,6 +246,8 @@ if showMTFTable and barstate.islast
 // ==========================================
 // 6. ALERTS
 // ==========================================
+alertcondition(earlyBullSolid, title="PSX Solid Early BUY", message="PSX SOLID EARLY BUY on {{ticker}} ({{interval}}) at {{close}}")
+alertcondition(earlyBearSolid, title="PSX Solid Early SELL", message="PSX SOLID EARLY SELL on {{ticker}} ({{interval}}) at {{close}}")
 alertcondition(bullConfirmed, title="PSX Confirmed Breakout", message="PSX Confirmed Bullish Breakout on {{ticker}} ({{interval}}) at {{close}}")
 alertcondition(bearConfirmed, title="PSX Confirmed Breakdown", message="PSX Confirmed Bearish Breakdown on {{ticker}} ({{interval}}) at {{close}}")
 alertcondition(bullSweep, title="PSX Bullish Liquidity Sweep", message="PSX Sell-Side Liquidity Sweep on {{ticker}} ({{interval}}) at {{close}}")
