@@ -194,8 +194,10 @@ def build_scanner_summary(tf: str = "1d", sector: str = "", query: str = "", lim
                 "rvol": res["indicators"]["rvol"],
                 "rsi14": res["indicators"]["rsi14"],
                 "signal_side": res["trade_plan"].get("signal_side", "WAIT"),
+                "signal_tier": res["trade_plan"].get("signal_tier", "WAIT"),
                 "signal_tag": res["trade_plan"].get("signal_tag", ""),
                 "signal_strength": res["trade_plan"].get("signal_strength", 50),
+                "trigger_price": res["trade_plan"].get("trigger_price"),
                 "entry": res["trade_plan"].get("entry"),
                 "stop_loss": res["trade_plan"].get("stop_loss"),
                 "tp1": res["trade_plan"].get("tp1"),
@@ -247,14 +249,17 @@ def build_auto_signals(tf: str = "1d", force_refresh: bool = False, limit: int =
                 return None
 
             priority_bonus = 0
-            if "CONFIRMED" in res["breakout_status"]:
-                priority_bonus += 25
+            if "CONFIRMED_BREAK" in res["breakout_status"]:
+                priority_bonus += 28
+            elif "SOLID_EARLY" in res["breakout_status"] or tp.get("signal_tier") == "SOLID_EARLY":
+                priority_bonus += 24
             if res["smc"]["recent_sweeps"]:
                 priority_bonus += 15
             if "OB" in tp.get("signal_tag", ""):
                 priority_bonus += 10
 
             smc = res["smc"]
+            early = res.get("early_signal") or {}
             obs = smc["bullish_obs"] if side == "BUY" else smc["bearish_obs"]
             ob_str = f"{obs[-1]['bottom']}–{obs[-1]['top']}" if obs else "Structure Support"
             liq_list = smc["ssl"] if side == "BUY" else smc["bsl"]
@@ -270,8 +275,11 @@ def build_auto_signals(tf: str = "1d", force_refresh: bool = False, limit: int =
                 "price": res["last_price"],
                 "change_pct": res["change_pct"],
                 "signal_side": side,
+                "signal_tier": tp.get("signal_tier", "CONFIRMED"),
                 "signal_tag": tp.get("signal_tag", side),
                 "signal_strength": tp.get("signal_strength", 50),
+                "trigger_price": tp.get("trigger_price"),
+                "early_checks": early.get("checks", []),
                 "rank_score": tp.get("signal_strength", 50) + priority_bonus,
                 "breakout_status": res["breakout_status"],
                 "ob_zone": ob_str,
