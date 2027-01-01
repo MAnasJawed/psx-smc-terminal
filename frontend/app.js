@@ -26,6 +26,8 @@ const els = {
   sentScoreVal: document.getElementById("sentScoreVal"),
   breakoutBadge: document.getElementById("breakoutBadge"),
   breakoutNote: document.getElementById("breakoutNote"),
+  signalTierBadge: document.getElementById("signalTierBadge"),
+  earlyChecksBox: document.getElementById("earlyChecksBox"),
   tradeSideBadge: document.getElementById("tradeSideBadge"),
   tradeAction: document.getElementById("tradeAction"),
   buySignalsGrid: document.getElementById("buySignalsGrid"),
@@ -209,6 +211,7 @@ async function loadAutoSignals(tf, forceRefresh = false) {
 
 function matchesSignalFilter(item, filterMode) {
   if (filterMode === "ALL") return true;
+  if (filterMode === "EARLY") return item.signal_tier === "SOLID_EARLY" || String(item.breakout_status || "").includes("SOLID_EARLY");
   if (filterMode === "BREAKOUT") return String(item.breakout_status || "").includes("CONFIRMED");
   if (filterMode === "OB") return String(item.signal_tag || "").includes("OB");
   if (filterMode === "SWEEP") return Boolean(item.has_sweep) || String(item.signal_tag || "").includes("SWEEP");
@@ -237,9 +240,12 @@ function renderSignalsBoard(payload) {
           <div class="signal-card ${isBuy ? "signal-card-buy" : "signal-card-sell"}" data-sym="${item.symbol}" data-tf="${item.timeframe}">
             <div class="signal-card-top">
               <span class="signal-sym">${item.symbol} <small class="muted-note">PKR ${item.price}</small></span>
-              <span class="badge ${isBuy ? "badge-green" : "badge-red"}">${side} ${item.signal_strength}%</span>
+              <span style="display:flex;gap:4px;align-items:center;">
+                ${item.signal_tier === "SOLID_EARLY" ? `<span class="badge badge-early">EARLY</span>` : ""}
+                <span class="badge ${isBuy ? "badge-green" : "badge-red"}">${side} ${item.signal_strength}%</span>
+              </span>
             </div>
-            <div class="signal-tag ${isBuy ? "text-green" : "text-red"}">${item.signal_tag}</div>
+            <div class="signal-tag ${isBuy ? "text-green" : "text-red"}">${item.signal_tag}${item.trigger_price ? ` • Trig ${item.trigger_price}` : ""}</div>
             <div class="muted-note">${item.name} • <span class="${item.change_pct >= 0 ? "text-green" : "text-red"}">${chgSign}${item.change_pct}%</span></div>
             <div class="signal-meta-row">
               <span>OB: ${item.ob_zone || "-"}</span>
@@ -328,11 +334,19 @@ function renderAnalysis(data) {
 
   const act = data.active || {};
   const bStatus = act.breakout_status || "NO_OHLCV_DATA";
+  const tp = act.trade_plan || {};
+  const early = act.early_signal || {};
+  const tier = tp.signal_tier || "WAIT";
+  els.signalTierBadge.textContent = tier === "SOLID_EARLY" ? "SOLID EARLY" : tier;
+  els.signalTierBadge.className = `badge ${tier === "SOLID_EARLY" ? "badge-early" : tier === "CONFIRMED" ? badgeClassForBias(tp.signal_side) : "badge-neutral"}`;
+
   els.breakoutBadge.textContent = bStatus.replaceAll("_", " ");
   els.breakoutBadge.className = `status-title ${bStatus.includes("BREAKOUT") ? "text-green" : bStatus.includes("BREAKDOWN") ? "text-red" : "text-amber"}`;
   els.breakoutNote.textContent = act.breakout_note || "Historical OHLCV feed unavailable; upload CSV for breakout analysis.";
+  els.earlyChecksBox.innerHTML = (early.active && early.checks?.length)
+    ? early.checks.map((ck) => `<span class="early-chip">✓ ${ck}</span>`).join("")
+    : "";
 
-  const tp = act.trade_plan || {};
   const side = tp.signal_side || "WAIT";
   els.tradeSideBadge.textContent = side;
   els.tradeSideBadge.className = `badge ${side === "BUY" ? "badge-green" : side === "SELL" ? "badge-red" : "badge-neutral"}`;
@@ -766,9 +780,12 @@ function drawChart() {
       ctx.fillStyle = color;
       ctx.fillText(`${label} ${price}`, padL + 8, y - 4);
     };
-    drawPlanLine(tp.entry, "#38bdf8", "ENTRY");
+    drawPlanLine(tp.entry, "#38bdf8", tp.signal_tier === "SOLID_EARLY" ? "EARLY ENTRY" : "ENTRY");
     drawPlanLine(tp.stop_loss, "#ef4444", "SL");
     drawPlanLine(tp.tp1, "#10b981", "TP1");
+    if (tp.trigger_price) {
+      drawPlanLine(tp.trigger_price, "#f59e0b", "BREAKOUT TRIG");
+    }
   }
 
   // Candlesticks & Volume
