@@ -58,6 +58,7 @@
         </div>
         <div class="signals-filter-group" id="signalsFilterGroup">
           <button class="sig-filter-btn active" data-filter="ALL">All Setups</button>
+          <button class="sig-filter-btn" data-filter="EARLY">Solid Early (Pre-Breakout)</button>
           <button class="sig-filter-btn" data-filter="BREAKOUT">Confirmed Breakouts/Breakdowns</button>
           <button class="sig-filter-btn" data-filter="OB">Order Blocks</button>
           <button class="sig-filter-btn" data-filter="SWEEP">Liquidity Sweeps</button>
@@ -109,9 +110,13 @@
       </div>
 
       <div class="card decision-card">
-        <div class="card-label">BREAKOUT / BREAKDOWN CONFIRMATION</div>
+        <div class="card-head-row">
+          <span class="card-label">BREAKOUT / EARLY CONFIRMATION</span>
+          <span id="signalTierBadge" class="badge badge-neutral">--</span>
+        </div>
         <div id="breakoutBadge" class="status-title">--</div>
         <p id="breakoutNote" class="muted-note">--</p>
+        <div id="earlyChecksBox" class="early-checks-row"></div>
       </div>
 
       <div class="card decision-card trade-plan-card">
